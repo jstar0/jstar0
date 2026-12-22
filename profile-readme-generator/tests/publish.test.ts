@@ -2,31 +2,44 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { publishProfile } from "../src/publish.ts";
-import { PROJECT_ROOT } from "../src/model.ts";
+import { after, test } from "node:test";
+import { generate } from "../src/cli.ts";
+import { loadProfile, loadSnapshot } from "../src/model.ts";
+import { publishProfile, readAssetNames } from "../src/publish.ts";
 
-const temporaryRoot = fs.mkdtempSync(path.join(os.tmpdir(), "jstar-profile-publish-"));
-const destinationDir = path.join(temporaryRoot, "profile");
+const root = fs.mkdtempSync(path.join(os.tmpdir(), "profile-publish-"));
+after(() => fs.rmSync(root, { recursive: true, force: true }));
+const [generatedDir, destinationDir] = [path.join(root, "generated"), path.join(root, "profile")];
+const manifest = path.join(destinationDir, ".profile-readme-assets.json");
+generate(loadProfile(), loadSnapshot(), generatedDir);
 
-try {
-  const published = publishProfile({ destinationDir, pruneManaged: true });
-  assert.equal(published.checked, false);
-  assert.ok(published.assets.length > 0);
-  assert.equal(fs.existsSync(path.join(destinationDir, "README.md")), true);
-  assert.equal(fs.existsSync(path.join(destinationDir, ".profile-readme-assets.json")), true);
-  for (const asset of published.assets) {
-    assert.equal(fs.existsSync(path.join(destinationDir, "assets", asset)), true, asset);
+test("publishing replaces its own old pictures and leaves other files alone", () => {
+  fs.mkdirSync(path.join(destinationDir, "assets"), { recursive: true });
+  fs.writeFileSync(manifest, JSON.stringify({ schemaVersion: 1, assets: ["old.png"] }));
+  for (const name of ["old.png", "by-hand.png"]) fs.writeFileSync(path.join(destinationDir, "assets", name), "x");
+  const { assets, pruned } = publishProfile({ generatedDir, destinationDir, pruneManaged: true });
+  assert.deepEqual(pruned, ["old.png"]);
+  assert.deepEqual(fs.readdirSync(path.join(destinationDir, "assets")).sort(), [...assets, "by-hand.png"].sort());
+  assert.deepEqual(publishProfile({ generatedDir, destinationDir, check: true }).assets, assets);
+});
+
+test("the check notices a changed README, picture or list", () => {
+  for (const file of ["README.md", "assets/wide-dark-footer.svg", "assets/poem-wide.webp", ".profile-readme-assets.json"]) {
+    const target = path.join(destinationDir, file);
+    const before = fs.readFileSync(target);
+    fs.appendFileSync(target, "\n");
+    assert.throws(() => publishProfile({ generatedDir, destinationDir, check: true }), new RegExp(`${path.basename(file).replaceAll(".", "\\.")} is stale`));
+    fs.writeFileSync(target, before);
   }
+});
 
-  const checked = publishProfile({ destinationDir, check: true });
-  assert.equal(checked.checked, true);
-  assert.deepEqual(checked.assets, published.assets);
+test("a picture from anywhere else is refused", () => {
+  assert.throws(() => readAssetNames('<img src="https://example.com/a.svg">', "https://ours/"), /from elsewhere/);
+  assert.throws(() => readAssetNames('<img src="https://ours/../a.svg">', "https://ours/"), /from elsewhere/);
+});
 
-  const readmePath = path.join(destinationDir, "README.md");
-  fs.appendFileSync(readmePath, "\nchanged\n");
-  assert.throws(() => publishProfile({ destinationDir, check: true }), /README\.md is stale/);
-
-  console.log("Publish contract tests passed");
-} finally {
-  fs.rmSync(temporaryRoot, { recursive: true, force: true });
-}
+test("the same data always gives the same files", () => {
+  const again = path.join(root, "again");
+  generate(loadProfile(), loadSnapshot(), again);
+  for (const name of fs.readdirSync(generatedDir)) assert.ok(fs.readFileSync(path.join(generatedDir, name)).equals(fs.readFileSync(path.join(again, name))), name);
+});
