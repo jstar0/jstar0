@@ -4,7 +4,6 @@ on:
   pull_request:
     paths:
       - ".github/workflows/main.yml"
-      - ".gitignore"
       - ".profile-readme-assets.json"
       - "README.md"
       - "assets/**"
@@ -13,7 +12,6 @@ on:
     branches: ["main"]
     paths:
       - ".github/workflows/main.yml"
-      - ".gitignore"
       - ".profile-readme-assets.json"
       - "README.md"
       - "assets/**"
@@ -29,133 +27,98 @@ concurrency:
   group: profile-readme-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
-env:
-  GENERATOR_DIR: profile-readme-generator
-  CI: true
-  TZ: UTC
+defaults:
+  run:
+    working-directory: profile-readme-generator
 
+# The drawn pictures are plain text and come out the same on every system, and the project pictures are only copied, so
+# neither job depends on one runner version.
 jobs:
   verify:
-    name: Verify generated profile
-    if: ${{ github.event_name == 'pull_request' }}
-    # PNGs are browser-rasterized artifacts. Keep CI on the pinned macOS
-    # runner family used for the canonical profile assets.
-    runs-on: macos-14
-    timeout-minutes: 30
-    permissions:
-      contents: read
+    name: Verify the README
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
-      - name: Check out repository
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
 
-      - name: Set up pnpm
-        uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v6
         with:
-          version: 10.15.0
+          package_json_file: profile-readme-generator/package.json
 
-      - name: Set up Node.js
-        uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
-          node-version: "22.x"
-          cache: pnpm
-          cache-dependency-path: profile-readme-generator/pnpm-lock.yaml
+          node-version: 24
+          package-manager-cache: false
 
-      - name: Set up uv
-        uses: astral-sh/setup-uv@v6
-        with:
-          enable-cache: true
+      # Turns the letters into shapes. This action has no moving version tag, so it is pinned.
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
 
-      - name: Install generator dependencies
-        run: pnpm --dir "$GENERATOR_DIR" install --frozen-lockfile
+      - name: Install
+        run: pnpm install --frozen-lockfile
 
-      - name: Install Chromium
-        run: pnpm --dir "$GENERATOR_DIR" exec playwright install chromium
+      - name: Install a browser
+        run: pnpm exec playwright install --with-deps chromium
 
-      - name: Run portable production QA
-        run: pnpm --dir "$GENERATOR_DIR" qa:ci
+      - name: Generate and check
+        run: pnpm qa
 
-      - name: Rebuild the published profile files
-        run: pnpm --dir "$GENERATOR_DIR" publish:profile -- --destination "$GITHUB_WORKSPACE" --prune-managed
+      - name: Compare with the checked-in README and pictures
+        run: pnpm check:published
 
-      - name: Verify the published profile files
-        run: pnpm --dir "$GENERATOR_DIR" check:published -- --destination "$GITHUB_WORKSPACE"
-
-      - name: Reject stale generated output
-        run: |
-          git diff --check
-          git diff --exit-code
-          test -z "$(git status --porcelain=v1 --untracked-files=all)"
-
-  publish:
-    name: Refresh and publish profile
-    if: |
-      (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
-      github.event_name == 'schedule' ||
-      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
-    # Keep generated PNG rasterization stable across scheduled updates.
-    runs-on: macos-14
-    timeout-minutes: 30
+  refresh:
+    name: Refresh the README
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: write
     steps:
-      - name: Check out repository
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v7
+
+      - uses: pnpm/action-setup@v6
         with:
-          persist-credentials: true
+          package_json_file: profile-readme-generator/package.json
 
-      - name: Set up pnpm
-        uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v7
         with:
-          version: 10.15.0
+          node-version: 24
+          package-manager-cache: false
 
-      - name: Set up Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: "22.x"
-          cache: pnpm
-          cache-dependency-path: profile-readme-generator/pnpm-lock.yaml
+      # Turns the letters into shapes. This action has no moving version tag, so it is pinned.
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
 
-      - name: Set up uv
-        uses: astral-sh/setup-uv@v6
-        with:
-          enable-cache: true
+      # The daily run needs no packages: Node and uv are enough to read, draw and publish.
+      - name: Check the code
+        if: github.event_name != 'schedule'
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm typecheck
+          pnpm test
 
-      - name: Install generator dependencies
-        run: pnpm --dir "$GENERATOR_DIR" install --frozen-lockfile
-
-      - name: Install Chromium
-        run: pnpm --dir "$GENERATOR_DIR" exec playwright install chromium
-
-      - name: Refresh public GitHub data
-        if: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
+      - name: Read public GitHub data
+        if: github.event_name != 'push'
         env:
           GITHUB_TOKEN: ${{ github.token }}
-        run: pnpm --dir "$GENERATOR_DIR" sync:github
+        run: pnpm sync:github
 
-      - name: Run portable production QA
-        run: pnpm --dir "$GENERATOR_DIR" qa:ci
-
-      - name: Publish generated README and assets
-        run: pnpm --dir "$GENERATOR_DIR" publish:profile -- --destination "$GITHUB_WORKSPACE" --prune-managed
-
-      - name: Verify published files
-        run: pnpm --dir "$GENERATOR_DIR" check:published -- --destination "$GITHUB_WORKSPACE"
-
-      - name: Check generated diff
-        run: git diff --check
-
-      - name: Commit and push generated changes
+      - name: Draw and publish
         run: |
-          git config user.name "jstar0"
-          git config user.email "54024410+jstar0@users.noreply.github.com"
-          # The runner starts from a clean checkout. Stage the complete
-          # generated diff so future asset additions and removals are covered.
-          git add -A -- .
+          pnpm generate
+          pnpm publish:profile --prune-managed
+          pnpm check:published
+
+      - name: Commit what changed
+        working-directory: .
+        run: |
+          git add -A
           if git diff --cached --quiet; then
-            echo "No generated profile changes to commit."
+            echo "Nothing changed."
             exit 0
           fi
+          git config user.name "jstar0"
+          git config user.email "54024410+jstar0@users.noreply.github.com"
           git commit -m "chore(profile): refresh generated profile [skip ci]"
           git push origin HEAD:main
