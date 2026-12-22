@@ -1,23 +1,17 @@
 import fs from "node:fs";
 import http, { type IncomingMessage, type ServerResponse } from "node:http";
 import path from "node:path";
-import { execFile, execFileSync } from "node:child_process";
-import { promisify } from "node:util";
-import { syncGithubProfile } from "./github-sync.ts";
+import { generate, README_FILE } from "./cli.ts";
+import { findToken, syncGithub } from "./github-sync.ts";
 import {
-  DEFAULT_DATA_PATH,
-  PROJECT_ROOT,
-  loadProfileData,
-  validateProfileData,
-  type ProfileData
+  GENERATED_DIR, loadProfile, loadSnapshot, PROFILE_PATH, PROJECT_ROOT, validateProfile, writeJson,
+  type Profile, type Snapshot
 } from "./model.ts";
-import { renderReadmeSnippet } from "./renderer.ts";
-import type { ThemeMode } from "./theme.ts";
+import { drawPictures, THEMES, type Theme } from "./pictures.ts";
+import { listProjectPictures } from "./project-pictures.ts";
+import { renderReadme } from "./readme.ts";
 
-const execFileAsync = promisify(execFile);
 const EDITOR_ROOT = path.join(PROJECT_ROOT, "editor");
-const GENERATED_ROOT = path.join(PROJECT_ROOT, "generated");
-const SNAPSHOT_PATH = path.join(path.dirname(DEFAULT_DATA_PATH), "github.snapshot.json");
 const MAX_BODY_BYTES = 2_000_000;
 
 const CONTENT_TYPES: Record<string, string> = {
@@ -25,25 +19,13 @@ const CONTENT_TYPES: Record<string, string> = {
   ".html": "text/html; charset=utf-8",
   ".js": "text/javascript; charset=utf-8",
   ".json": "application/json; charset=utf-8",
-  ".png": "image/png",
-  ".svg": "image/svg+xml"
+  ".svg": "image/svg+xml",
+  ".webp": "image/webp"
 };
 
 export interface EditorServer {
   url: string;
   close(): Promise<void>;
-}
-
-interface SnapshotRecord {
-  schemaVersion?: number;
-  username?: string;
-  fetchedAt?: string;
-  stats?: ProfileData["stats"];
-  languages?: ProfileData["languages"];
-  contribution?: ProfileData["contribution"];
-  contributionCalendar?: { total?: number };
-  languageRepositoryCount?: number;
-  sources?: Record<string, string>;
 }
 
 function send(response: ServerResponse, status: number, body: string, contentType: string): void {
@@ -63,71 +45,23 @@ function sendError(response: ServerResponse, status: number, message: string): v
   sendJson(response, status, { ok: false, error: message });
 }
 
-function readFileIfPresent<T>(filePath: string): T | undefined {
-  if (!fs.existsSync(filePath)) return undefined;
-  try {
-    return JSON.parse(fs.readFileSync(filePath, "utf8")) as T;
-  } catch {
-    return undefined;
-  }
-}
-
-function readSnapshot(): SnapshotRecord | undefined {
-  return readFileIfPresent<SnapshotRecord>(SNAPSHOT_PATH);
-}
-
-function githubUsernameFromUrl(profileUrl: string | undefined): string | undefined {
-  if (!profileUrl) return undefined;
-  try {
-    const parsed = new URL(profileUrl);
-    if (parsed.hostname !== "github.com") return undefined;
-    const username = parsed.pathname.split("/").filter(Boolean)[0];
-    return username && /^[A-Za-z0-9-]+$/.test(username) ? username : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-function snapshotSummary(data: ProfileData, snapshot: SnapshotRecord | undefined): Record<string, unknown> {
-  const source = data.dataSource;
-  const live = Boolean(
-    snapshot &&
-    source &&
-    githubUsernameFromUrl(data.profileUrl)?.toLowerCase() === source.username.toLowerCase() &&
-    snapshot.username?.toLowerCase() === source.username.toLowerCase() &&
-    snapshot.fetchedAt === source.fetchedAt &&
-    JSON.stringify(snapshot.stats) === JSON.stringify(data.stats) &&
-    JSON.stringify(snapshot.languages) === JSON.stringify(data.languages) &&
-    JSON.stringify(snapshot.contribution) === JSON.stringify(data.contribution)
-  );
-  return {
-    live,
-    provider: source?.provider ?? null,
-    username: source?.username ?? null,
-    fetchedAt: source?.fetchedAt ?? null,
-    contributionSource: source?.contributionSource ?? null,
-    languageScope: source?.languageScope ?? null,
-    snapshot: snapshot
-      ? {
-        schemaVersion: snapshot.schemaVersion ?? null,
-        username: snapshot.username ?? null,
-        fetchedAt: snapshot.fetchedAt ?? null,
-        stats: snapshot.stats ?? null,
-        languages: snapshot.languages ?? null,
-        contributionTotal: snapshot.contributionCalendar?.total ?? null,
-        languageRepositoryCount: snapshot.languageRepositoryCount ?? null,
-        sources: snapshot.sources ?? null
-      }
-      : null
-  };
-}
-
-function profileResponse(data = loadProfileData()): Record<string, unknown> {
+/** What the page needs: the text people edit, and a summary of the numbers they cannot. */
+function profileResponse(profile: Profile = loadProfile(), snapshot: Snapshot = loadSnapshot()): Record<string, unknown> {
+  const merges = snapshot.mergedPullRequests;
   return {
     ok: true,
-    data,
-    source: snapshotSummary(data, readSnapshot()),
-    generatedAt: new Date().toISOString()
+    data: profile,
+    projectPictures: listProjectPictures(),
+    github: {
+      username: snapshot.username,
+      fetchedAt: snapshot.fetchedAt,
+      contributions: snapshot.contributions.total,
+      merges: merges.length,
+      projects: new Set(merges.map((item) => item.repository)).size,
+      popularMerges: merges.filter((item) => item.stars >= 1000).length,
+      languages: snapshot.languages,
+      languageRepositories: snapshot.languageRepositories.length
+    }
   };
 }
 
@@ -155,41 +89,6 @@ function parseJsonBody(body: string): unknown {
   }
 }
 
-function writeJsonAtomically(filePath: string, value: unknown): void {
-  const temporaryPath = `${filePath}.${process.pid}.tmp`;
-  fs.writeFileSync(temporaryPath, `${JSON.stringify(value, null, 2)}\n`, "utf8");
-  fs.renameSync(temporaryPath, filePath);
-}
-
-async function generateAssets(): Promise<string> {
-  const cliPath = path.join(PROJECT_ROOT, "src", "cli.ts");
-  const result = await execFileAsync(process.execPath, ["--experimental-strip-types", cliPath], {
-    cwd: PROJECT_ROOT,
-    maxBuffer: 2_000_000
-  });
-  return `${result.stdout}${result.stderr}`.trim();
-}
-
-function resolveGithubToken(): { token?: string; source: "environment" | "gh" | "none" } {
-  const environmentToken = process.env.GITHUB_TOKEN ?? process.env.GH_TOKEN;
-  if (environmentToken) return { token: environmentToken, source: "environment" };
-  try {
-    const token = execFileSync("gh", ["auth", "token"], {
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "ignore"]
-    }).trim();
-    return token ? { token, source: "gh" } : { source: "none" };
-  } catch {
-    return { source: "none" };
-  }
-}
-
-function usernameFromProfile(data: ProfileData): string {
-  const username = githubUsernameFromUrl(data.profileUrl);
-  if (!username) throw new Error("configure a valid github.com profile URL before syncing");
-  return username;
-}
-
 function staticFile(response: ServerResponse, root: string, relativePath: string): void {
   if (!/^[A-Za-z0-9._-]+$/.test(relativePath)) {
     sendError(response, 400, "invalid file name");
@@ -209,17 +108,14 @@ function staticFile(response: ServerResponse, root: string, relativePath: string
   fs.createReadStream(filePath).pipe(response);
 }
 
-function previewHtml(data: ProfileData, theme?: ThemeMode): string {
-  // The editor preview is an iframe with its own viewport. Eager loading is
-  // intentional here so every generated fragment is visible for inspection;
-  // the published README keeps its lazy-loading policy unchanged.
-  const imageLayer = renderReadmeSnippet(data, { assetPrefix: "/generated/", theme })
-    .replaceAll('loading="lazy"', 'loading="eager"');
-  const dark = theme === "dark";
-  return `<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>README preview</title><style>
-*{box-sizing:border-box}html,body{margin:0;padding:0;background:${dark ? "#0d1117" : "#fff"};color:${dark ? "#f0f6fc" : "#132238"}}main{width:100%;max-width:941px;margin:0 auto}#image-layer{width:100%}#image-layer>div{width:100%;text-align:center}#image-layer>div>a,#image-layer>div>picture{vertical-align:top}img{max-width:100%;height:auto}
-</style></head><body><main><section id="image-layer">${imageLayer}</section></main></body></html>`;
+/** The pictures inside a column as wide as GitHub's, on GitHub's own background. */
+function previewHtml(theme?: Theme): string {
+  const profile = loadProfile();
+  const snapshot = loadSnapshot();
+  const readme = renderReadme(profile, snapshot, drawPictures(profile, snapshot), { assets: "/generated/", theme });
+  return `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>README preview</title><style>
+:root{color-scheme:${theme ?? "light dark"}}body{margin:0;padding:24px;background:light-dark(#fff,#0d1117);font:16px/1.5 -apple-system,sans-serif}main{max-width:846px;margin:0 auto;font-size:14px}img{max-width:100%}details{margin-bottom:16px}
+</style><main>${readme}</main></html>`;
 }
 
 export function createEditorServer(options: { host?: string; port?: number } = {}): Promise<EditorServer> {
@@ -248,16 +144,11 @@ export function createEditorServer(options: { host?: string; port?: number } = {
       }
       if (request.method === "GET" && pathname === "/preview") {
         const requestedTheme = requestUrl.searchParams.get("theme");
-        const theme = requestedTheme === "dark" || requestedTheme === "light" ? requestedTheme : undefined;
-        send(response, 200, previewHtml(loadProfileData(), theme), "text/html; charset=utf-8");
+        send(response, 200, previewHtml(THEMES.find((theme) => theme === requestedTheme)), "text/html; charset=utf-8");
         return;
       }
       if (request.method === "GET" && pathname.startsWith("/generated/")) {
-        staticFile(response, GENERATED_ROOT, pathname.slice("/generated/".length));
-        return;
-      }
-      if (request.method === "GET" && pathname.startsWith("/assets/")) {
-        staticFile(response, path.join(PROJECT_ROOT, "assets"), pathname.slice("/assets/".length));
+        staticFile(response, GENERATED_DIR, pathname.slice("/generated/".length));
         return;
       }
       if (request.method === "GET" && pathname === "/api/profile") {
@@ -265,72 +156,25 @@ export function createEditorServer(options: { host?: string; port?: number } = {
         return;
       }
       if (request.method === "GET" && pathname === "/api/readme") {
-        const readmePath = path.join(GENERATED_ROOT, "README.generated.md");
+        const readmePath = path.join(GENERATED_DIR, README_FILE);
         send(response, 200, fs.readFileSync(readmePath, "utf8"), "text/markdown; charset=utf-8");
         return;
       }
 
       if (request.method === "POST" && pathname === "/api/profile") {
-        const body = parseJsonBody(await readBody(request));
-        const candidate = (body && typeof body === "object" && "data" in body)
-          ? (body as { data: unknown }).data
-          : body;
-        const submitted = validateProfileData(candidate);
-        const current = loadProfileData();
-        const sameGithubUser = githubUsernameFromUrl(current.profileUrl)?.toLowerCase() === githubUsernameFromUrl(submitted.profileUrl)?.toLowerCase();
-        const data = sameGithubUser
-          ? submitted
-          : (() => {
-            const { dataSource: _staleSource, ...withoutStaleSource } = submitted;
-            return withoutStaleSource as ProfileData;
-          })();
-        const result = await enqueue(async () => {
-          writeJsonAtomically(DEFAULT_DATA_PATH, data);
-          const output = await generateAssets();
-          return { data: loadProfileData(), output };
+        const body = parseJsonBody(await readBody(request)) as { data?: unknown };
+        const profile = validateProfile(body?.data);
+        await enqueue(async () => {
+          generate(profile);                                   // a text that does not fit stops here, before anything is saved
+          writeJson(PROFILE_PATH, profile);
         });
-        sendJson(response, 200, { ok: true, ...profileResponse(result.data), output: result.output });
-        return;
-      }
-
-      if (request.method === "POST" && pathname === "/api/generate") {
-        const output = await enqueue(() => generateAssets());
-        sendJson(response, 200, { ok: true, output, ...profileResponse() });
+        sendJson(response, 200, profileResponse());
         return;
       }
 
       if (request.method === "POST" && pathname === "/api/sync") {
-        const body = parseJsonBody(await readBody(request));
-        const requestedUsername = body && typeof body === "object" && "username" in body
-          ? String((body as { username?: unknown }).username ?? "")
-          : "";
-        const result = await enqueue(async () => {
-          const current = loadProfileData();
-          const username = requestedUsername || usernameFromProfile(current);
-          if (!/^[A-Za-z0-9-]+$/.test(username)) throw new Error("invalid GitHub username");
-          const auth = resolveGithubToken();
-          const snapshot = await syncGithubProfile({
-            username,
-            dataPath: DEFAULT_DATA_PATH,
-            snapshotPath: SNAPSHOT_PATH,
-            token: auth.token
-          });
-          const output = await generateAssets();
-          return { snapshot, authSource: auth.source, output, data: loadProfileData() };
-        });
-        sendJson(response, 200, {
-          ok: true,
-          authentication: result.authSource === "none" ? "unauthenticated" : result.authSource,
-          synced: {
-            username: result.snapshot.username,
-            fetchedAt: result.snapshot.fetchedAt,
-            stats: result.snapshot.stats,
-            languages: result.snapshot.languages,
-            contributionTotal: result.snapshot.contributionCalendar.total
-          },
-          output: result.output,
-          ...profileResponse(result.data)
-        });
+        await enqueue(async () => generate(loadProfile(), await syncGithub({ token: findToken() })));
+        sendJson(response, 200, profileResponse());
         return;
       }
 
@@ -364,7 +208,7 @@ function argument(name: string): string | undefined {
   return index >= 0 ? process.argv[index + 1] : undefined;
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(new URL(import.meta.url).pathname)) {
+if (import.meta.filename === path.resolve(process.argv[1] ?? "")) {
   const port = Number(argument("--port") ?? process.env.PORT ?? 4173);
   createEditorServer({ port }).then(({ url }) => {
     console.log(`Profile README editor: ${url}`);

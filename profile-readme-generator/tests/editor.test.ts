@@ -1,56 +1,40 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import path from "node:path";
+import { after, test } from "node:test";
 import { createEditorServer } from "../src/editor-server.ts";
-import { PROJECT_ROOT, loadProfileData, validateProfileData } from "../src/model.ts";
-
-const data = loadProfileData();
-const editorHtml = fs.readFileSync(path.join(PROJECT_ROOT, "editor", "index.html"), "utf8");
-const editorScript = fs.readFileSync(path.join(PROJECT_ROOT, "editor", "app.js"), "utf8");
-
-assert.match(editorHtml, /id="project-list"/);
-assert.match(editorHtml, /id="add-project"/);
-assert.match(editorHtml, /id="sync-button"/);
-assert.match(editorScript, /data-project-field/);
-assert.match(editorScript, /request\("\/api\/profile",\s*\{\s*method:\s*"POST"/s);
-
-const placeholder = structuredClone(data);
-placeholder.personalProjects = [{
-  title: "Reserved",
-  description: "A project row reserved for later",
-  accent: "blue",
-  placeholder: true
-}];
-assert.doesNotThrow(() => validateProfileData(placeholder));
-
-const invalidPlaceholder = structuredClone(placeholder);
-invalidPlaceholder.personalProjects[0].url = "https://github.com/jstar0";
-assert.throws(() => validateProfileData(invalidPlaceholder), /placeholder projects cannot have links/);
+import { loadProfile, loadSnapshot, PROFILE_PATH } from "../src/model.ts";
 
 const editor = await createEditorServer({ port: 0 });
-try {
-  const profileResponse = await fetch(`${editor.url}/api/profile`);
-  assert.equal(profileResponse.status, 200);
-  const profile = await profileResponse.json() as {
-    ok: boolean;
-    data: typeof data;
-    source: { live: boolean; username: string };
+after(() => editor.close());
+
+test("the page gets the profile to edit and the numbers to show", async () => {
+  const answer = await (await fetch(`${editor.url}/api/profile`)).json() as { data: unknown; projectPictures: string[]; github: { merges: number } };
+  assert.deepEqual(answer.data, loadProfile());
+  for (const { picture } of loadProfile().personalProjects) assert.ok(picture === undefined || answer.projectPictures.includes(picture.name));
+  assert.equal(answer.github.merges, loadSnapshot().mergedPullRequests.length);
+});
+
+test("the preview shows the local pictures, in the theme asked for", async () => {
+  const page = await (await fetch(`${editor.url}/preview?theme=dark`)).text();
+  assert.match(page, /src="\/generated\/wide-dark-header-motion\.svg"/);
+  assert.doesNotMatch(page, /wide-light|raw\.githubusercontent/);
+});
+
+test("a profile that cannot be drawn is refused and not saved", async () => {
+  const before = fs.readFileSync(PROFILE_PATH, "utf8");
+  const post = async (change: (data: ReturnType<typeof loadProfile>) => void) => {
+    const data = loadProfile();
+    change(data);
+    const response = await fetch(`${editor.url}/api/profile`, { method: "POST", body: JSON.stringify({ data }) });
+    return { status: response.status, ...await response.json() as { error: string } };
   };
-  assert.equal(profile.ok, true);
-  assert.equal(profile.data.personalProjects.length, data.personalProjects.length);
-  assert.equal(profile.source.username, data.dataSource?.username);
-  assert.equal(profile.source.live, true);
-
-  const previewResponse = await fetch(`${editor.url}/preview`);
-  assert.equal(previewResponse.status, 200);
-  const preview = await previewResponse.text();
-  assert.match(preview, /Personal project CodexFold/);
-  assert.match(preview, /profile-wide-split-header\.svg/);
-  assert.doesNotMatch(preview, /id="text-fallback"/);
-  assert.doesNotMatch(preview, /profile-text-fallback/);
-  assert.doesNotMatch(preview, /loading="lazy"/, "local iframe preview must eagerly load every fragment");
-} finally {
-  await editor.close();
-}
-
-console.log("Editor contract tests passed");
+  assert.match((await post((data) => { data.identity.intro = ""; })).error, /introduction/);
+  assert.match((await post((data) => { data.upstreamExamples[0].pr = 1; })).error, /not among the merged/);
+  assert.match((await post((data) => { data.personalProjects[0].picture = { name: "nowhere", alt: "Nothing" }; })).error, /"nowhere" is not complete/);
+  assert.match((await post((data) => { data.personalProjects[0].picture = { name: "../poem", alt: "Elsewhere" }; })).error, /not the name of a project picture/);
+  assert.match((await post((data) => { data.personalProjects[0].picture = { name: "poem", alt: "" }; })).error, /say what its picture shows/);
+  const tooLong = await post((data) => { data.upstreamExamples[0].summary = "word ".repeat(40).trim(); });
+  assert.equal(tooLong.status, 400);
+  assert.match(tooLong.error, /too long for its picture/);
+  assert.equal(fs.readFileSync(PROFILE_PATH, "utf8"), before);
+});

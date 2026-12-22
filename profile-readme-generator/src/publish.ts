@@ -1,190 +1,71 @@
 import fs from "node:fs";
 import path from "node:path";
-import { PROJECT_ROOT } from "./model.ts";
+import { README_FILE } from "./cli.ts";
+import { GENERATED_DIR, loadProfile, PROJECT_ROOT, writeFileAtomic } from "./model.ts";
+import { publishedAssets } from "./readme.ts";
 
-const GENERATED_ROOT = path.join(PROJECT_ROOT, "generated");
-const DEFAULT_DESTINATION = path.resolve(PROJECT_ROOT, "..");
-const MANIFEST_FILENAME = ".profile-readme-assets.json";
-const SAFE_ASSET_NAME = /^[A-Za-z0-9._-]+$/;
-
-interface PublishManifest {
-  schemaVersion: 1;
-  assets: string[];
-}
+/** Lists the pictures this generator put into the repository, so later runs only ever remove their own. */
+const MANIFEST_FILE = ".profile-readme-assets.json";
+const SAFE_NAME = /^[A-Za-z0-9._-]+$/;
 
 export interface PublishOptions {
-  generatedDir?: string;
   destinationDir: string;
+  generatedDir?: string;
+  /** Compare only; write nothing. */
   check?: boolean;
+  /** Remove pictures from an earlier run that are no longer used. */
   pruneManaged?: boolean;
 }
 
-export interface PublishResult {
-  destinationDir: string;
-  readme: string;
-  assets: string[];
-  pruned: string[];
-  checked: boolean;
+function readManifest(directory: string): string[] {
+  const file = path.join(directory, MANIFEST_FILE);
+  if (!fs.existsSync(file)) return [];
+  const { schemaVersion, assets } = JSON.parse(fs.readFileSync(file, "utf8")) as { schemaVersion?: number; assets?: string[] };
+  if (schemaVersion !== 1 || !Array.isArray(assets) || !assets.every((name) => SAFE_NAME.test(name))) throw new Error(`${MANIFEST_FILE} is not valid`);
+  return assets;
 }
 
-function getArgument(args: string[], name: string): string | undefined {
-  const index = args.indexOf(name);
-  return index >= 0 ? args[index + 1] : undefined;
-}
-
-function manifestPath(destinationDir: string): string {
-  return path.join(destinationDir, MANIFEST_FILENAME);
-}
-
-function readManifest(destinationDir: string): PublishManifest | undefined {
-  const filePath = manifestPath(destinationDir);
-  if (!fs.existsSync(filePath)) return undefined;
-
-  const parsed = JSON.parse(fs.readFileSync(filePath, "utf8")) as Partial<PublishManifest>;
-  if (parsed.schemaVersion !== 1 || !Array.isArray(parsed.assets)
-    || !parsed.assets.every((asset) => typeof asset === "string" && SAFE_ASSET_NAME.test(asset))) {
-    throw new Error(`Invalid ${MANIFEST_FILENAME} in ${destinationDir}`);
-  }
-  return { schemaVersion: 1, assets: [...new Set(parsed.assets)].sort() };
-}
-
-function readAssetReferences(readme: string): string[] {
-  const references = [...readme.matchAll(/\b(?:src|srcset)="([^"]+)"/g)]
-    .flatMap((match) => match[1].split(",").map((candidate) => candidate.trim().split(/\s+/)[0]))
-    .filter((candidate) => candidate.length > 0);
-
-  const assets = new Set<string>();
-  for (const reference of references) {
-    if (!reference.startsWith("./assets/")) {
-      throw new Error(`Generated README contains a non-local asset reference: ${reference}`);
-    }
-    const filename = reference.slice("./assets/".length);
-    if (!SAFE_ASSET_NAME.test(filename)) {
-      throw new Error(`Generated README contains an unsafe asset filename: ${filename}`);
-    }
-    assets.add(filename);
-  }
-
-  if (assets.size === 0) throw new Error("Generated README does not reference any publish assets");
-  return [...assets].sort();
-}
-
-function temporaryPath(filePath: string): string {
-  const directory = path.dirname(filePath);
-  const basename = path.basename(filePath);
-  return path.join(directory, `.${basename}.${process.pid}.${Date.now()}.${Math.random().toString(16).slice(2)}.tmp`);
-}
-
-function writeAtomic(filePath: string, content: string | Buffer): void {
-  fs.mkdirSync(path.dirname(filePath), { recursive: true });
-  const temporary = temporaryPath(filePath);
-  try {
-    fs.writeFileSync(temporary, content);
-    fs.renameSync(temporary, filePath);
-  } finally {
-    if (fs.existsSync(temporary)) fs.rmSync(temporary, { force: true });
-  }
-}
-
-function copyAtomic(sourcePath: string, destinationPath: string): void {
-  fs.mkdirSync(path.dirname(destinationPath), { recursive: true });
-  const temporary = temporaryPath(destinationPath);
-  try {
-    fs.copyFileSync(sourcePath, temporary);
-    fs.renameSync(temporary, destinationPath);
-  } finally {
-    if (fs.existsSync(temporary)) fs.rmSync(temporary, { force: true });
-  }
-}
-
-function sameFile(firstPath: string, secondPath: string): boolean {
-  if (!fs.existsSync(firstPath) || !fs.existsSync(secondPath)) return false;
-  const first = fs.readFileSync(firstPath);
-  const second = fs.readFileSync(secondPath);
-  return first.equals(second);
-}
-
-function manifestContent(assets: string[]): string {
-  return `${JSON.stringify({ schemaVersion: 1, assets: [...assets].sort() }, null, 2)}\n`;
-}
-
-export function publishProfile(options: PublishOptions): PublishResult {
-  const generatedDir = path.resolve(options.generatedDir ?? GENERATED_ROOT);
-  const destinationDir = path.resolve(options.destinationDir);
-  const generatedReadmePath = path.join(generatedDir, "README.generated.md");
-  const generatedReadme = fs.readFileSync(generatedReadmePath, "utf8");
-  const assets = readAssetReferences(generatedReadme);
-  const oldManifest = readManifest(destinationDir);
-  const destinationAssetsDir = path.join(destinationDir, "assets");
-
-  for (const filename of assets) {
-    const sourcePath = path.join(generatedDir, filename);
-    if (!fs.existsSync(sourcePath) || !fs.statSync(sourcePath).isFile()) {
-      throw new Error(`Generated README references a missing asset: ${sourcePath}`);
-    }
-  }
-
-  const destinationReadmePath = path.join(destinationDir, "README.md");
-  if (options.check) {
-    if (!sameFile(generatedReadmePath, destinationReadmePath)) {
-      throw new Error("Published README.md is stale; run the publish step to refresh it.");
-    }
-    for (const filename of assets) {
-      if (!sameFile(path.join(generatedDir, filename), path.join(destinationAssetsDir, filename))) {
-        throw new Error(`Published asset is stale or missing: assets/${filename}`);
-      }
-    }
-    if (oldManifest && oldManifest.assets.join("\n") !== assets.join("\n")) {
-      throw new Error(`${MANIFEST_FILENAME} does not match the generated asset set.`);
-    }
-    return {
-      destinationDir,
-      readme: destinationReadmePath,
-      assets,
-      pruned: [],
-      checked: true
-    };
-  }
-
-  for (const filename of assets) {
-    copyAtomic(path.join(generatedDir, filename), path.join(destinationAssetsDir, filename));
-  }
-  writeAtomic(destinationReadmePath, generatedReadme);
-  writeAtomic(manifestPath(destinationDir), manifestContent(assets));
-
-  const pruned: string[] = [];
-  if (options.pruneManaged && oldManifest) {
-    const current = new Set(assets);
-    for (const filename of oldManifest.assets) {
-      if (current.has(filename)) continue;
-      const stalePath = path.join(destinationAssetsDir, filename);
-      if (fs.existsSync(stalePath)) {
-        fs.rmSync(stalePath);
-        pruned.push(filename);
-      }
-    }
-  }
-
-  return {
-    destinationDir,
-    readme: destinationReadmePath,
-    assets,
-    pruned,
-    checked: false
-  };
-}
-
-function main(): void {
-  const args = process.argv.slice(2);
-  const destinationDir = path.resolve(getArgument(args, "--destination") ?? process.env.PUBLISH_ROOT ?? DEFAULT_DESTINATION);
-  const result = publishProfile({
-    destinationDir,
-    check: args.includes("--check"),
-    pruneManaged: args.includes("--prune-managed")
+/** Every picture the README shows. All of them have to be ours. */
+export function readAssetNames(readme: string, assets: string): string[] {
+  const names = [...readme.matchAll(/\b(?:src|srcset)="([^"]+)"/g)].map(([, address]) => {
+    const name = address.slice(assets.length);
+    if (!address.startsWith(assets) || !SAFE_NAME.test(name)) throw new Error(`The README shows a picture from elsewhere: ${address}`);
+    return name;
   });
-  console.log(JSON.stringify(result, null, 2));
+  if (names.length === 0) throw new Error("The README shows no pictures");
+  return [...new Set(names)].sort();
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(new URL(import.meta.url).pathname)) {
-  main();
+export function publishProfile(options: PublishOptions): { assets: string[]; pruned: string[] } {
+  const source = options.generatedDir ?? GENERATED_DIR;
+  const destination = path.resolve(options.destinationDir);
+  const readme = fs.readFileSync(path.join(source, README_FILE));
+  const assets = readAssetNames(readme.toString("utf8"), publishedAssets(loadProfile()));
+  const wanted = new Map<string, Buffer>([
+    ...assets.map((name): [string, Buffer] => [path.join("assets", name), fs.readFileSync(path.join(source, name))]),
+    ["README.md", readme],
+    [MANIFEST_FILE, Buffer.from(`${JSON.stringify({ schemaVersion: 1, assets }, null, 2)}\n`)]
+  ]);
+
+  if (options.check) {
+    for (const [name, content] of wanted) {
+      const file = path.join(destination, name);
+      if (!fs.existsSync(file) || !fs.readFileSync(file).equals(content)) throw new Error(`${name} is stale or missing; run pnpm publish:profile`);
+    }
+    return { assets, pruned: [] };
+  }
+
+  const pruned = options.pruneManaged ? readManifest(destination).filter((name) => !assets.includes(name)) : [];
+  for (const [name, content] of wanted) writeFileAtomic(path.join(destination, name), content);
+  for (const name of pruned) fs.rmSync(path.join(destination, "assets", name), { force: true });
+  return { assets, pruned };
+}
+
+if (import.meta.filename === path.resolve(process.argv[1] ?? "")) {
+  const args = process.argv.slice(2);
+  const at = args.indexOf("--destination");
+  const destinationDir = at >= 0 ? args[at + 1] : path.resolve(PROJECT_ROOT, "..");
+  const check = args.includes("--check");
+  const { assets, pruned } = publishProfile({ destinationDir, check, pruneManaged: args.includes("--prune-managed") });
+  console.log(check ? `README.md and ${assets.length} pictures are up to date` : `Wrote README.md and ${assets.length} pictures; removed ${pruned.length} old ones`);
 }
