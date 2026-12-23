@@ -114,5 +114,5 @@
       "url": "https://github.com/jstar0/AcadHydra"
     }
   ],
-  "counting": {"ownAccounts": ["jstar0", "samekind"], "skipRepositories": ["jstar0/Vermory", "jstar0/codexfold"]}
+  "counting": {"ownAccounts": ["jstar0", "samekind"], "skipRepositories": ["jstar0/Vermory"]}
 }
