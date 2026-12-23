@@ -61,14 +61,14 @@
       }
     },
     {
-      "title": "ExecTrust",
-      "description": "Makes AI agents ask before they act: policy decisions, human approval, auditable records",
-      "note": "Live demo",
-      "url": "https://exectrust.jstar0.com",
+      "title": "DeAI",
+      "description": "Rewrites AI-generated text until it reads naturally, and leaves the Word formatting alone",
+      "note": "Website",
+      "url": "https://deai.org.cn",
       "picture": {
-        "name": "exectrust",
-        "alt": "ExecTrust’s approval queue with demo data: agent actions waiting for a person to approve them",
-        "tooltip": "Open ExecTrust"
+        "name": "deai",
+        "alt": "A wordy sentence with most of its words crossed out, and the plain sentence it becomes; the bold words stay bold. The example from DeAI’s own site, in English",
+        "tooltip": "Open DeAI"
       }
     },
     {
@@ -90,10 +90,10 @@
       "note": "Paper in review"
     },
     {
-      "title": "DeAI",
-      "description": "Rewrites AI-generated text until it reads naturally, and leaves the Word formatting alone",
-      "note": "Website",
-      "url": "https://deai.org.cn"
+      "title": "ExecTrust",
+      "description": "Makes AI agents ask before they act: policy decisions, human approval, auditable records",
+      "note": "Live demo",
+      "url": "https://exectrust.jstar0.com"
     },
     {
       "title": "XinEra",
