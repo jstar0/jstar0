@@ -53,7 +53,7 @@
       "title": "CodexFold",
       "description": "Stores what Codex sessions repeat only once: 102.5 GB became 24.1 GB on my own Mac",
       "note": "Source",
-      "url": "https://github.com/samekind/codexfold",
+      "url": "https://github.com/jstar0/codexfold",
       "picture": {
         "name": "codexfold",
         "alt": "CodexFold in the macOS menu bar: 102.5 GB of sessions stored in 24.1 GB. Figures from my Mac on 5 November 2026; the curve is illustrative",
