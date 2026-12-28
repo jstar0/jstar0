@@ -39,9 +39,11 @@ A project in `personalProjects` with a `picture` is a row that folds out. Clicki
 | --- | --- |
 | `<name>-wide.webp`, `<name>-narrow.webp` | desktop and phone; both are required |
 | `<name>-wide-light.webp`, `<name>-wide-dark.webp`, and the same for `narrow` | instead of the two above, when the picture has a light and a dark version |
-| the same names ending in `-motion.webp` | a moving version; the one without is for people who ask for less motion |
+| the same names ending in `-motion.webp` or `-motion.avif` | a moving version; the one without is for people who ask for less motion, and for browsers that cannot read AVIF |
+| the same names ending in `-motion-safari.avif` | Safari's own version, required with every `-motion.avif`: 30 frames a second, a key frame every 10 frames, and tiles |
+| `<name>-wide-motion-1x.avif` | optional: the desktop film at 846 px, for screens with one pixel per point |
 
-The desktop picture is as wide as the README column, 846 px, and the phone picture 308 px. Make them two and three times as large, and keep each file under 400 KB: a browser loads all of them with the page, also those in a closed fold.
+The desktop picture is as wide as the README column, 846 px, and the phone picture 308 px. Make them two and three times as large, and keep each WebP under 400 KB and each AVIF under 3.3 MB: a browser loads all of them with the page, also those in a closed fold.
 
 ## How the numbers are counted
 
@@ -54,7 +56,9 @@ A chosen pull request has to be merged, or the sync stops with its name.
 ## Why it is built this way
 
 - **Folds are GitHub's own.** `<details>` is the one interactive element a README may contain; styles and scripts are removed. The triangle belongs to GitHub, so the row beside it is drawn narrower and its title stands in the middle, level with the triangle.
-- **A moving project picture is an animated WebP.** It starts when its fold is opened, while an animated SVG has already played unseen by then. It opens on a complete picture, so nobody waits for an animation to see it.
+- **A moving project picture is an animated WebP or AVIF.** It starts when its fold is opened, while an animated SVG has already played unseen by then. It opens on a complete picture, so nobody waits for an animation to see it. AVIF is for real films, where a WebP of the same length would be many times larger.
+- **Safari has its own file of a moving AVIF.** For every frame it shows, Safari decodes again from the last key frame. A small file with a single key frame runs at 60 frames a second in Chrome and at about 10 in Safari. Safari's file has many key frames and tiles, which are decoded side by side, and only Safari picks it: the source says `type="video/mp4"`, which no other browser accepts in the place of a picture. GitHub sends real `.mp4` files as plain downloads, so a video itself does not work there.
+- **Ordinary screens get a smaller film.** With one pixel per point, half the width shows the same picture for less than half the bytes. A `media` condition chooses it, because GitHub removes `2x` from a `srcset`.
 - **Many pictures instead of one.** GitHub gives a picture one link. Each repository, pull request and project is its own picture, so each keeps its own link. The two halves of a row must have nothing between them in the HTML, not even a space.
 - **One `<picture>` per screen size.** A reader who fixed a theme in their GitHub settings gets every condition that names a colour scheme replaced as a whole, so "dark and narrow" would become "always". Each `<picture>` therefore holds simple conditions only, and shows the empty `none.svg` to everyone it is not made for.
 - **Letters are drawn as shapes.** With an embedded font, Safari can show the strokes first and the words a moment later. `scripts/outline-text.py` turns all text into shapes with the real font and its kerning.

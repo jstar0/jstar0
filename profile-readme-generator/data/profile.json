@@ -40,24 +40,35 @@
   "personalProjects": [
     {
       "title": "Poems You Can Walk Into",
-      "description": "116 Chinese poems built in 3D, then painted in ink. First Prize, national digital-art contest",
+      "description": "Read a Chinese poem and it grows into a painted 3D world. First Prize, national digital-art contest",
       "note": "Live demo",
       "url": "https://haoduan.jstar0.com",
       "picture": {
         "name": "poem",
-        "alt": "Three poems from the collection: each scene is half 3D model, half ink painting, seen from the same spot",
+        "alt": "A line of Li Bai, 遥看瀑布挂前川, stands in red in the painted valley it describes, with its waterfall and river. The camera gets there by flying out of the line before it, a violet valley under a yellow sun",
         "tooltip": "Open 毫端万象"
       }
     },
     {
       "title": "CodexFold",
-      "description": "Stores what Codex sessions repeat only once: 102.5 GB became 24.1 GB on my own Mac",
+      "description": "Stores what Codex sessions repeat only once: 53.5 GB became 15.3 GB on my own Mac",
       "note": "Source",
       "url": "https://github.com/jstar0/codexfold",
       "picture": {
         "name": "codexfold",
-        "alt": "CodexFold in the macOS menu bar: 102.5 GB of sessions stored in 24.1 GB. Figures from my Mac on 5 November 2026; the curve is illustrative",
+        "alt": "A tall pile of paper, 53.5 GB of Codex sessions, turns out to hold the same few files over and over: AGENTS.md, main.go, a go test, README.md. Each is kept once, and the same 3,111 sessions on my Mac take 15.3 GB, 71% less",
         "tooltip": "Open CodexFold on GitHub"
+      }
+    },
+    {
+      "title": "soseek",
+      "description": "Multi-provider web search for AI agents: answers with sources, 42% fewer tokens than built-in tools",
+      "note": "Website",
+      "url": "https://soseek.jstar0.com",
+      "picture": {
+        "name": "soseek",
+        "alt": "Should we require password changes every 90 days? No. Beside the answer are the three passages it comes from, by the FTC, the UK NCSC and NIST",
+        "tooltip": "Open soseek"
       }
     },
     {

@@ -1,6 +1,6 @@
 import { githubUsername, type Profile, type Project, type Snapshot } from "./model.ts";
 import { aboutKey, footerText, MODES, moreLabel, pictureFile, rowKey, WIDTH, type Mode, type Picture, type Theme } from "./pictures.ts";
-import { findProjectPicture } from "./project-pictures.ts";
+import { findProjectPicture, forSafari } from "./project-pictures.ts";
 import { escapeAttribute } from "./text.ts";
 
 /**
@@ -21,6 +21,8 @@ export interface ReadmeOptions {
 
 const PHONE = "(max-width: 640px)";
 const STILL = "(prefers-reduced-motion: reduce)";
+/** Screens with one pixel per point. GitHub removes the shorter way, `srcset="a 1x, b 2x"`, and keeps only the first. */
+const PLAIN = "(max-resolution: 1.4dppx)";
 /** The exact opposite; two separate ranges would leave a gap at fractional widths. */
 const not = (condition: string): string => `not all and ${condition}`;
 
@@ -36,13 +38,21 @@ export function renderReadme(profile: Profile, snapshot: Snapshot, pictures: Pic
    * with combined conditions does not work on GitHub: for readers who fixed a theme in their settings, its script
    * replaces every condition that mentions a colour scheme as a whole, and the width or motion part is lost.
    */
-  interface Shown { file(theme: Theme, moving: boolean): string; alt: string; moves: boolean; themed: boolean; share: number; align: "top" | "middle" }
-  const element = (mode: Mode, { file, alt, moves, themed, share, align }: Shown): string => (moves ? [true, false] : [false]).map((moving) => {
+  interface Shown { file(theme: Theme, moving: boolean): string; alt: string; moves: boolean; themed: boolean; small?: string; share: number; align: "top" | "middle" }
+  const element = (mode: Mode, { file, alt, moves, themed, small, share, align }: Shown): string => (moves ? [true, false] : [false]).map((moving) => {
     const others = [mode === "wide" ? PHONE : not(PHONE), ...(moves ? [moving ? STILL : not(STILL)] : [])];
+    const base = options.theme ?? "light";
+    const dark = themed && !options.theme ? 'media="(prefers-color-scheme: dark)" ' : "";
+    // A browser takes the first source whose type it can show. Only Safari shows a video in the place of a picture, so that
+    // type leads it to its own file, which is an AVIF all the same. A browser that cannot read AVIF gets the still picture.
+    const avif = moving && file(base, true).endsWith(".avif");
+    const source = (conditions: string, name: string) => `<source ${conditions}srcset="${assets}${name}">`;
     return "<picture>"
       + others.map((condition) => `<source media="${condition}" srcset="${assets}${BLANK_FILE}" width="0" height="0">`).join("")
-      + (themed && !options.theme ? `<source media="(prefers-color-scheme: dark)" srcset="${assets}${file("dark", moving)}">` : "")
-      + `<img src="${assets}${file(options.theme ?? "light", moving)}" width="${share}%" alt="${escapeAttribute(alt)}" align="${align}"></picture>`;
+      + (avif ? [{ type: 'type="video/mp4" ', of: forSafari }, { type: 'type="image/avif" ', of: String, half: small }].map(({ type, of, half }) =>
+        (half ? source(`${type}media="${PLAIN}" `, half) : "") + (dark ? source(type + dark, of(file("dark", true))) : "") + source(type, of(file(base, true)))).join("") : "")
+      + (dark ? source(dark, file("dark", moving && !avif)) : "")
+      + `<img src="${assets}${file(base, moving && !avif)}" width="${share}%" alt="${escapeAttribute(alt)}" align="${align}"></picture>`;
   }).join("");
 
   /** A drawn picture, in every size it exists in. `alt` may differ where the two sizes do not say the same. */
@@ -56,8 +66,8 @@ export function renderReadme(profile: Profile, snapshot: Snapshot, pictures: Pic
     }) : "";
   }).join("");
   const showProjectPicture = ({ name, alt }: NonNullable<Project["picture"]>): string => {
-    const { file, moves, themed } = findProjectPicture(name);
-    return MODES.map((mode) => element(mode, { file: (theme, moving) => file(mode, theme, moving), alt, moves, themed, share: 100, align: "top" })).join("");
+    const { file, moves, themed, small } = findProjectPicture(name);
+    return MODES.map((mode) => element(mode, { file: (theme, moving) => file(mode, theme, moving), alt, moves, themed, small: mode === "wide" ? small : undefined, share: 100, align: "top" })).join("");
   };
 
   const link = (href: string | undefined, name: string, content: string) =>

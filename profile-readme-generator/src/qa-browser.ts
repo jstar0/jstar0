@@ -23,7 +23,7 @@ const FOLDS: Array<number | "more"> = [
   ...profile.personalProjects.flatMap((project, index) => project.picture ? [index] : []),
   ...(profile.moreProjects?.length ? ["more" as const] : [])
 ];
-const TYPES: Record<string, string> = { ".svg": "image/svg+xml", ".webp": "image/webp" };
+const TYPES: Record<string, string> = { ".svg": "image/svg+xml", ".webp": "image/webp", ".avif": "image/avif" };
 const OUTPUT = path.join(PROJECT_ROOT, "qa", "output");
 const readme = fs.readFileSync(path.join(GENERATED_DIR, README_FILE), "utf8").replaceAll(publishedAssets(profile), "/");
 const page = (column: string) => `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><style>
@@ -45,8 +45,9 @@ interface View { width: keyof typeof COLUMNS; theme: Theme; still: boolean; fixe
 
 /** `fixed`: the reader chose this theme on GitHub while their system uses the other one. */
 async function checkReadme(browser: Browser, { width, theme, still, fixed }: View): Promise<void> {
+  const plain = !fixed;                                                  // both kinds of screen get their turn
   const system = fixed ? THEMES.find((other) => other !== theme) as Theme : theme;
-  const context = await browser.newContext({ viewport: { width, height: 900 }, colorScheme: system, reducedMotion: still ? "reduce" : "no-preference" });
+  const context = await browser.newContext({ viewport: { width, height: 900 }, deviceScaleFactor: plain ? 1 : 2, colorScheme: system, reducedMotion: still ? "reduce" : "no-preference" });
   const tab = await context.newPage();
   const label = `${width}px ${theme}${still ? " less motion" : ""}${fixed ? " fixed on GitHub" : ""}`;
   await tab.goto(`${origin}/page?column=${COLUMNS[width]}`, { waitUntil: "load" });
@@ -62,7 +63,7 @@ async function checkReadme(browser: Browser, { width, theme, still, fixed }: Vie
   }
   const mode: Mode = width <= 640 ? "narrow" : "wide";
   const screenshot = (name: string) => tab.screenshot({ path: path.join(OUTPUT, `${mode}-${width}-${theme}${name}.png`), fullPage: true });
-  const reading: Reading = { mode, theme, still, open: [] };
+  const reading: Reading = { mode, theme, still, plain, open: [] };
   checkRows(await tab.evaluate(readPage), reading, label);
   if (still && !fixed) await screenshot("");
 
@@ -121,7 +122,7 @@ function checkRows(page: Page, reading: Reading, label: string): void {
   let before = { folds: false, fold: -1 };
   for (const { folds, fold, height, images } of page.rows) {
     // Rows touch, so that lanes and columns run on. There is air around a fold, below its row, and above its picture.
-    const air = fold !== before.fold || before.folds || images[0].file.endsWith(".webp");
+    const air = fold !== before.fold || before.folds || /\.(?:webp|avif)$/.test(images[0].file);
     for (const [index, image] of images.entries()) {
       assert.ok(!image.missed, `${label}: the link of ${image.file} cannot be clicked everywhere`);
       assert.ok(!image.stretched, `${label}: ${image.file} is out of shape`);
